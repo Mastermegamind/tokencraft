@@ -253,6 +253,12 @@ fn verify_checkout(receipt: &TopupReceipt) -> ApiResult<()> {
     Ok(())
 }
 
+fn safe_receipt_segment(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.len() <= 128
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 #[utoipa::path(get, path = "/v1/billing/craft-wallet", tag = "billing", params(ScopeQuery),
     security(("session_cookie" = [])),
     responses((status = 200, description = "USD balance for the linked Craft account.", body = WalletBalance)))]
@@ -335,11 +341,7 @@ pub(super) async fn status(
     Path(id): Path<String>,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<TopupReceipt>> {
-    if id.len() != 36
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    {
+    if !safe_receipt_segment(&id) {
         return Err(ApiError::NotFound("Craft Wallet top-up not found.".into()));
     }
     let owner = owner(&state, auth, query).await?;
@@ -551,6 +553,16 @@ mod tests {
     use axum::{extract::State, http::StatusCode, routing::post};
     use db_queries::gateway_requests::{DispatchAuthorization, SubmitBindings, begin_provider_submission, claim_provider_run};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn craft_wallet_receipt_segments_preserve_legacy_and_opaque_ids() {
+        for id in ["ae8c13ad-8e6d-4d8a-8e5a-66d92d2ea361", "topup_01jgfjjz3ywwy04eheht8396xm", "FutureId_2ygPqz"] {
+            assert!(safe_receipt_segment(id));
+        }
+        for id in ["", "../topups", "a/b", "a%2Fb", "a?x=y"] {
+            assert!(!safe_receipt_segment(id));
+        }
+    }
 
     #[tokio::test]
     async fn craft_wallet_admission_reports_limits_and_declines_paused_reservations() {

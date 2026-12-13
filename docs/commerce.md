@@ -8,6 +8,8 @@ With commerce off, configure provider bindings and credentials or point offers a
 
 Craft Wallet is an optional shared USD ledger. It supports Stripe test Checkout with Adaptive Pricing and PayPal sandbox Checkout. Bingo verifies account ownership. Use a disposable development gateway and loopback connector fixtures. Keep the existing checkout processor unset in this profile.
 
+Store Craft Wallet receipt IDs verbatim. The gateway accepts both existing UUID receipts and newly issued Craft IDs. Roll out the compatible gateway before applying the wallet's Craft ID migration.
+
 1. Run [Craft Wallet](https://github.com/storytold/craft-service-infrastructure/blob/codex/craft-wallet-usd/craft-wallet/README.md) and Bingo with synthetic credentials. Use a TokenCraft personal account whose locally verified ArtCraft ID issuer, subject, and user ID match a registered Bingo product link.
 2. Apply migration 0207 and the runtime grants. Run Craft Wallet's migration command before starting its updated service with the v2 balance and reservation API and the payment options endpoint. Set `FOUNDATION_ENV=development`, `TOKENCRAFT_CRAFT_WALLET_ORIGIN`, and `TOKENCRAFT_CRAFT_WALLET_KEY` on the sandbox API and worker. The key is the `tokencraft` app credential from Craft Wallet. Set `APP_BASE_URL` to the console origin registered in the wallet. `GET /v1/commerce` reports `craft_wallet: true` when enabled.
 3. Open **Billing** from the personal account. Choose a payment method and fixed USD top-up, complete the processor sandbox checkout, and confirm that the wallet updates after payment verification. The console labels sandbox top-ups.
