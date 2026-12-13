@@ -156,6 +156,22 @@ async fn finish(
   verified: bool,
   session: Option<&str>,
 ) -> Response {
+  let cookies = match session {
+    Some(session) => format!("{}; {session}", attempt.binding),
+    None => attempt.binding.clone(),
+  };
+  finish_with_cookies(app, fixture, attempt, subject, email, verified, &cookies).await
+}
+
+async fn finish_with_cookies(
+  app: &Router,
+  fixture: &Fixture,
+  attempt: &Attempt,
+  subject: &str,
+  email: &str,
+  verified: bool,
+  cookies: &str,
+) -> Response {
   *fixture.grant.lock().await = Some(Grant {
     nonce: attempt.nonce.clone(),
     challenge: attempt.challenge.clone(),
@@ -163,11 +179,7 @@ async fn finish(
     email: email.into(),
     verified,
   });
-  let cookies = match session {
-    Some(session) => format!("{}; {session}", attempt.binding),
-    None => attempt.binding.clone(),
-  };
-  let response = send(app, get(&attempt.callback, Some(&cookies))).await;
+  let response = send(app, get(&attempt.callback, Some(cookies))).await;
   assert_eq!(response.status(), StatusCode::SEE_OTHER);
   assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
   response
@@ -237,8 +249,22 @@ async fn verified_sign_in_and_explicit_account_linking() {
     .to_str()
     .unwrap()
     .contains("artcraft=expired"));
-  let response = finish(&app, &fixture, &first, "new", &email, true, None).await;
+  let overlapping = start(&app, &fixture, false, None).await;
+  // Both starts run in the same browser, so a second cookie with the same name replaces the first.
+  let cookies = [&first.binding, &overlapping.binding]
+    .into_iter()
+    .map(|cookie| cookie.split_once('=').unwrap())
+    .collect::<HashMap<_, _>>()
+    .into_iter()
+    .map(|(name, value)| format!("{name}={value}"))
+    .collect::<Vec<_>>()
+    .join("; ");
+  let response = finish_with_cookies(&app, &fixture, &first, "new", &email, true, &cookies).await;
   assert_eq!(response.headers()[header::LOCATION], RETURN);
+  let first_cookie = first.binding.split_once('=').unwrap().0;
+  let retired_flow = response.headers().get_all(header::SET_COOKIE).iter()
+    .find(|cookie| cookie.to_str().unwrap().contains("Max-Age=0")).unwrap();
+  assert!(retired_flow.to_str().unwrap().starts_with(&format!("{first_cookie}=;")));
   let first_session = session_cookie(&response).expect("new TokenCraft session");
   let first_user = body_json(send(&app, get("/v1/auth/me", Some(&first_session))).await).await;
   assert_eq!(first_user["user"]["email"], email);
@@ -248,6 +274,16 @@ async fn verified_sign_in_and_explicit_account_linking() {
     .unwrap()
     .contains("artcraft=expired"));
   assert!(session_cookie(&replay).is_none());
+  let response = finish(&app, &fixture, &overlapping, "new", &email, true, None).await;
+  assert_eq!(response.headers()[header::LOCATION], RETURN);
+  assert!(session_cookie(&response).is_some());
+
+  let in_flight = start(&app, &fixture, false, None).await;
+  let (_, binding) = in_flight.binding.split_once('=').unwrap();
+  let legacy_cookie = format!("tokencraft_artcraft_flow={binding}");
+  let response = finish_with_cookies(&app, &fixture, &in_flight, "new", &email, true, &legacy_cookie).await;
+  assert_eq!(response.headers()[header::LOCATION], RETURN);
+  assert!(session_cookie(&response).is_some());
 
   let existing_email = unique_email();
   let signup = send(

@@ -15,7 +15,7 @@ use crate::handlers::support::{req_meta, set_cookie_header};
 use crate::middleware::AuthContext;
 use crate::state::AppState;
 
-const FLOW_COOKIE: &str = "tokencraft_artcraft_flow";
+const LEGACY_FLOW_COOKIE: &str = "tokencraft_artcraft_flow";
 const SETTINGS: &str = "/dashboard/user/settings";
 const VERIFY_STATE_PREFIX: &str = "verify.";
 const REGISTER_STATE_PREFIX: &str = "register.";
@@ -145,7 +145,9 @@ pub async fn artcraft_start(
   }
   artcraft_oidc::save_flow(&state.pool, &artcraft::state_digest(&flow_state, &browser), &flow).await?;
   let mut response = Json(ArtcraftAuthorization { authorization_url: authorization_url.to_string() }).into_response();
-  set_cookie_header(&mut response, &flow_cookie(&browser, state.cookie_secure, 600));
+  // A new handoff must leave any other pending handoff in this browser intact.
+  let cookie_name = flow_cookie_name(&flow_state);
+  set_cookie_header(&mut response, &flow_cookie(&cookie_name, &browser, state.cookie_secure, 600));
   Ok(private(response))
 }
 
@@ -161,24 +163,33 @@ pub async fn artcraft_callback(
   query: Result<Query<ArtcraftCallback>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Response> {
   let provider = state.artcraft.as_ref().ok_or_else(unavailable)?;
-  let flow = if let (Ok(Query(query)), Some(browser)) = (&query, browser_binding(&headers)) {
-    // Action prefixes are included in the digest with the random state and browser binding.
-    match query.state.as_deref().filter(|value| {
-      let random = value.strip_prefix(VERIFY_STATE_PREFIX).or_else(|| value.strip_prefix(REGISTER_STATE_PREFIX));
-      artcraft::valid_parameter(random.unwrap_or(value))
-    }) {
-      Some(value) => artcraft_oidc::take_flow(&state.pool, &artcraft::state_digest(value, browser)).await?,
-      None => None,
-    }
-  } else {
-    None
+  let expired = || Ok(private(Redirect::to("/login?artcraft=expired").into_response()));
+  let Ok(Query(query)) = query else {
+    return expired();
   };
-
-  let (Ok(Query(query)), Some(flow)) = (query, flow) else {
-    return Ok(private(Redirect::to("/login?artcraft=expired").into_response()));
+  // Action prefixes are included in the digest with the random state and browser binding.
+  let Some(flow_state) = query.state.as_deref().filter(|value| {
+    let random = value.strip_prefix(VERIFY_STATE_PREFIX).or_else(|| value.strip_prefix(REGISTER_STATE_PREFIX));
+    artcraft::valid_parameter(random.unwrap_or(value))
+  }) else {
+    return expired();
+  };
+  let name = flow_cookie_name(flow_state);
+  let (cookie_name, browser) = match browser_binding(&headers, &name) {
+    Ok(Some(browser)) => (name.as_str(), browser),
+    // Finish handoffs that were already in progress when this gateway was deployed.
+    Ok(None) => match browser_binding(&headers, LEGACY_FLOW_COOKIE) {
+      Ok(Some(browser)) => (LEGACY_FLOW_COOKIE, browser),
+      _ => return expired(),
+    },
+    Err(()) => return expired(),
+  };
+  let digest = artcraft::state_digest(flow_state, browser);
+  let Some(flow) = artcraft_oidc::take_flow(&state.pool, &digest).await? else {
+    return expired();
   };
   let mut response = finish(&state, provider, &headers, query, flow).await;
-  set_cookie_header(&mut response, &flow_cookie("", state.cookie_secure, 0));
+  set_cookie_header(&mut response, &flow_cookie(cookie_name, "", state.cookie_secure, 0));
   Ok(private(response))
 }
 
@@ -308,26 +319,30 @@ fn private(mut response: Response) -> Response {
   response
 }
 
-fn flow_cookie(value: &str, secure: bool, age: u16) -> String {
+fn flow_cookie_name(state: &str) -> String {
+  format!("{LEGACY_FLOW_COOKIE}_{state}")
+}
+
+fn flow_cookie(name: &str, value: &str, secure: bool, age: u16) -> String {
   let secure = if secure { "; Secure" } else { "" };
   format!(
-    "{FLOW_COOKIE}={value}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={age}",
+    "{name}={value}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={age}",
     artcraft::CALLBACK
   )
 }
 
-fn browser_binding(headers: &HeaderMap) -> Option<&str> {
+fn browser_binding<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
   let mut binding = None;
   for header in headers.get_all(header::COOKIE) {
-    for pair in header.to_str().ok()?.split(';') {
-      if let Some((FLOW_COOKIE, value)) = pair.trim().split_once('=') {
+    for pair in header.to_str().map_err(|_| ())?.split(';') {
+      if let Some((_, value)) = pair.trim().split_once('=').filter(|(key, _)| *key == name) {
         if !artcraft::valid_parameter(value) || binding.replace(value).is_some() {
-          return None;
+          return Err(());
         }
       }
     }
   }
-  binding
+  Ok(binding)
 }
 
 fn unavailable() -> ApiError {
