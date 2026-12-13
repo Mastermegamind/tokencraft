@@ -18,7 +18,7 @@ from secrets import token_hex
 from socket import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 from urllib.parse import quote
 
 import smoke_workflow_contract as smoke
@@ -552,6 +552,7 @@ def rehearse(args, folder, stack):
         assert run(args.candidate_admin, "admissions", "resume", settings=owner) == "admissions: open"
         assert run(args.candidate_admin, "admissions", "status", "--expect", "open",
                    settings=runtime) == "admissions: open"
+        minted_after = time_ns() // 1_000_000
         upgraded_only, _ = smoke.call(api, "/v1/requests", 202, method="POST",
                                       headers=upgraded_headers, body=upgraded_body)
         read_image(api, upgraded_only, auth)
@@ -559,12 +560,21 @@ def rehearse(args, folder, stack):
             assert re.fullmatch(r"req_[0-7][0-9a-hjkmnp-tv-z]{25}", upgraded_only["id"])
             new_session, _, _ = smoke.provision(api, email=f"crockford-{token_hex(8)}@example.test")
             identity, _ = smoke.call(api, "/v1/auth/me", 200, headers=new_session)
-            assert re.fullmatch(r"usr_[0-7][0-9a-hjkmnp-tv-z]{25}", identity["user"]["id"])
+            user_prefix = "user" if latest >= 209 else "usr"
+            assert re.fullmatch(rf"{user_prefix}_[0-7][0-9a-hjkmnp-tv-z]{{25}}", identity["user"]["id"])
             first = psql(
                 "SELECT id FROM public.gateway_export_events WHERE request_id = "
                 f"'{upgraded_only['id']}' ORDER BY published_seq NULLS LAST, sid LIMIT 1"
             )
             assert re.fullmatch(r"evt_[0-7][0-9a-hjkmnp-tv-z]{25}", first)
+            if latest >= 209:
+                alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+                minted_before = time_ns() // 1_000_000
+                for craft_id in (upgraded_only["id"], identity["user"]["id"], first):
+                    timestamp = 0
+                    for digit in craft_id.rsplit("_", 1)[1][:10]:
+                        timestamp = timestamp * 32 + alphabet.index(digit)
+                    assert minted_after <= timestamp <= minted_before, craft_id
             page_path = f"/v1/exports/events?account_id={account}&project_id={project}&after={first}"
             export_bytes(api, page_path, session)
             print("PASS new user, request and event IDs and the export cursor use Crockford Base32", flush=True)

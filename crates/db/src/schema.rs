@@ -71,16 +71,21 @@ pub async fn schema_status(pool: &PgPool) -> sqlx::Result<SchemaStatus> {
     } else {
         (SchemaState::Unmanaged, None)
     };
-    snapshot.commit().await?;
-
     let pending_versions = match state {
-        SchemaState::Empty | SchemaState::UpgradeRequired => expected
-            .iter()
-            .filter(|migration| database_version.is_none_or(|version| migration.version > version))
-            .map(|migration| migration.version)
-            .collect(),
+        SchemaState::Empty => expected.iter().map(|migration| migration.version).collect(),
+        SchemaState::UpgradeRequired => {
+            let applied: Vec<i64> = sqlx::query_scalar(
+                "SELECT version FROM public._sqlx_migrations ORDER BY version",
+            )
+            .fetch_all(&mut *snapshot)
+            .await?;
+            expected.iter().map(|migration| migration.version)
+                .filter(|version| applied.binary_search(version).is_err())
+                .collect()
+        }
         _ => Vec::new(),
     };
+    snapshot.commit().await?;
     Ok(SchemaStatus {
         state,
         binary_version: expected.last().map_or(0, |migration| migration.version),
@@ -140,9 +145,10 @@ async fn inspect_ledger(
     .bind(expected.len() as i64 + 1)
     .fetch_all(&mut *conn)
     .await?;
-    if applied.iter().zip(expected).any(|((version, checksum, success), migration)| {
-        !success || *version != migration.version || checksum.as_slice() != migration.checksum.as_ref()
-    }) {
+    if applied.iter().zip(expected).any(|(record, migration)| !matches_migration(record, migration)) {
+        if wallet_upgrade_pending(expected, &applied) {
+            return Ok(SchemaState::UpgradeRequired);
+        }
         return Ok(SchemaState::Diverged);
     }
     if applied.len() < expected.len() {
@@ -157,6 +163,28 @@ async fn inspect_ledger(
     } else {
         Ok(SchemaState::IncompatibleNewer)
     }
+}
+
+fn matches_migration(record: &(i64, Vec<u8>, bool), migration: &Migration) -> bool {
+    let (version, checksum, success) = record;
+    *success && *version == migration.version && checksum.as_slice() == migration.checksum.as_ref()
+}
+
+fn wallet_upgrade_pending(expected: &[&Migration], applied: &[(i64, Vec<u8>, bool)]) -> bool {
+    // The timestamped-ID release shipped 209 before the wallet branch's 206
+    // and 207. Recognize only that checksum-verified history, including a
+    // cutover interrupted after 206. Gateways still wait for both migrations.
+    if applied.last().map(|row| row.0) != Some(209)
+        || applied.iter().any(|row| row.0 == 207)
+        || !expected.iter().any(|migration| migration.version == 207)
+    {
+        return false;
+    }
+    let has_wallet_jobs = applied.iter().any(|row| row.0 == 206);
+    let mut published = expected.iter().copied().take_while(|migration| migration.version <= 209)
+        .filter(|migration| migration.version != 207 && (has_wallet_jobs || migration.version != 206));
+    applied.iter().all(|row| published.next().is_some_and(|migration| matches_migration(row, migration)))
+        && published.next().is_none()
 }
 
 async fn forward_compatible(conn: &mut PgConnection, version: i64) -> sqlx::Result<bool> {
@@ -180,4 +208,27 @@ async fn forward_compatible(conn: &mut PgConnection, version: i64) -> sqlx::Resu
     .bind(version)
     .fetch_one(conn)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_only_the_published_wallet_upgrade_gap() {
+        let expected = embedded_migrations();
+        let applied = |excluded: &[i64]| {
+            expected.iter().filter(|migration| migration.version <= 209 && !excluded.contains(&migration.version))
+                .map(|migration| (migration.version, migration.checksum.to_vec(), true))
+                .collect::<Vec<_>>()
+        };
+        assert!(wallet_upgrade_pending(&expected, &applied(&[206, 207])));
+        assert!(wallet_upgrade_pending(&expected, &applied(&[207])));
+        assert!(!wallet_upgrade_pending(&expected, &applied(&[206])));
+        assert!(!wallet_upgrade_pending(&expected, &applied(&[205, 206, 207])));
+        assert!(!wallet_upgrade_pending(&expected, &applied(&[206, 207, 209])));
+        let mut modified = applied(&[206, 207]);
+        modified.last_mut().unwrap().1.clear();
+        assert!(!wallet_upgrade_pending(&expected, &modified));
+    }
 }

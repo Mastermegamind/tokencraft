@@ -9,7 +9,7 @@ pub use id_core::ParseIdError;
 
 // ── Identity & access ──
 define_id!(pub struct AccountId => "acct");
-define_id!(pub struct UserId => "usr", legacy "user");
+define_id!(pub struct UserId => "user", legacy "usr");
 define_id!(pub struct SsoConnectionId => "sso");
 define_id!(pub struct AccountMemberId => "mem");
 define_id!(pub struct InvitationId => "inv");
@@ -65,12 +65,12 @@ define_id!(pub struct InvoiceId => "invoice");
 // ── Logs ──
 define_id!(pub struct RequestLogId => "rlog");
 define_id!(pub struct ProviderCallId => "pcall");
-define_id!(pub struct WebhookDeliveryId => "whd");
+define_id!(pub struct WebhookDeliveryId => "hook_delivery", legacy "whd");
 define_id!(pub struct InboundWebhookId => "iwh");
 define_id!(pub struct EmailSendId => "mail");
 
 // ── Security ──
-define_id!(pub struct WebhookSecretId => "whs");
+define_id!(pub struct WebhookSecretId => "webhook_secret", legacy "whs");
 define_id!(pub struct IdempotencyKeyId => "idem");
 
 // ── Audit ──
@@ -93,15 +93,16 @@ mod tests {
 
   #[test]
   fn generate_has_prefix() {
-    assert!(UserId::generate().as_str().starts_with("usr_"));
+    assert!(UserId::generate().as_str().starts_with("user_"));
     assert!(AccountId::generate().as_str().starts_with("acct_"));
-    assert_eq!(UserId::PREFIX, "usr");
+    assert_eq!(UserId::PREFIX, "user");
   }
 
   #[test]
   fn keeps_the_original_id_for_existing_users() {
-    let legacy = "user_01m881w0c8np13xfvetqsbk8m0";
-    assert_eq!(UserId::from_str(legacy).unwrap().as_str(), legacy);
+    for legacy in ["user_01M881W0C8NP13XFVETQSBK8M0", "usr_4m7q2h9x5k3d8t6way0vc1sbne"] {
+      assert_eq!(UserId::from_str(legacy).unwrap().as_str(), legacy);
+    }
   }
 
   #[test]
