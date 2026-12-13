@@ -34,27 +34,30 @@ export type SaveReport = Pick<SavedReport, "label" | "visibility" | "spec"> & { 
 type Page = { reports: SavedReport[]; next_after: string | null };
 
 const root = "/v1/analytics/reports";
-const idPattern = /^report_(?:[a-f0-9]{32}|[0-7][0-9a-hjkmnp-tv-z]{25})$/;
-export const validReportId = (id: string) => idPattern.test(id);
+const crockford = "0123456789abcdefghjkmnpqrstvwxyz";
 
 export function newReportId() {
-  const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
-  const random = crypto.getRandomValues(new Uint8Array(26));
-  random[0] &= 7;
-  return `report_${Array.from(random, (byte) => alphabet[byte & 31]).join("")}`;
+  let millis = Date.now();
+  let timestamp = "";
+  for (let digit = 0; digit < 10; digit++) {
+    timestamp = crockford[millis % 32] + timestamp;
+    millis = Math.floor(millis / 32);
+  }
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  return `report_${timestamp}${Array.from(random, (byte) => crockford[byte & 31]).join("")}`;
 }
 
 function path(scope: ProjectScope, id?: string, after?: string) {
-  if (id !== undefined && !validReportId(id)) {
+  if (id === "" || id === "." || id === "..") {
     throw new ApiError(400, "invalid_report", "The saved report identifier is invalid.");
   }
   const params = new URLSearchParams(scope);
   if (after) params.set("after", after);
-  return `${root}${id ? `/${id}` : ""}?${params}`;
+  return `${root}${id === undefined ? "" : `/${encodeURIComponent(id)}`}?${params}`;
 }
 
 function checked(report: SavedReport, scope: ProjectScope, id?: string) {
-  if (!report || !validReportId(report.id) || report.project_id !== scope.project_id
+  if (!report || typeof report.id !== "string" || report.id.length === 0 || report.project_id !== scope.project_id
       || (id !== undefined && id !== report.id)) {
     throw new ApiError(502, "invalid_report", "The gateway returned a report outside this selection.");
   }
@@ -64,7 +67,7 @@ function checked(report: SavedReport, scope: ProjectScope, id?: string) {
 export const analyticsReports = {
   async list(scope: ProjectScope, signal: AbortSignal, after?: string): Promise<Page> {
     const page = await gatewayRequest<Page>(path(scope, undefined, after), { cache: "no-store", redirect: "error", signal });
-    if (!Array.isArray(page?.reports) || (page.next_after !== null && !validReportId(page.next_after))) {
+    if (!Array.isArray(page?.reports) || (page.next_after !== null && (typeof page.next_after !== "string" || page.next_after.length === 0))) {
       throw new ApiError(502, "invalid_report", "The gateway returned an invalid report list.");
     }
     return { reports: page.reports.map((report) => checked(report, scope)), next_after: page.next_after };

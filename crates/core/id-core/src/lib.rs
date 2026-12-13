@@ -5,13 +5,19 @@
 
 use rand::{rngs::OsRng, RngCore};
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const CROCKFORD: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-/// Mint an opaque ID from 128 bits of operating-system randomness.
+/// Mint an opaque ID with a 48-bit Unix millisecond timestamp and 80 random bits.
 pub fn mint(prefix: &str) -> String {
     let mut bytes = [0; 16];
-    OsRng.fill_bytes(&mut bytes);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time predates the Unix epoch")
+        .as_millis();
+    bytes[..6].copy_from_slice(&millis.to_be_bytes()[10..]);
+    OsRng.fill_bytes(&mut bytes[6..]);
     encode(prefix, u128::from_be_bytes(bytes))
 }
 
@@ -43,7 +49,7 @@ pub fn encode_uuid(prefix: &str, uuid: &str) -> Option<String> {
 
 /// Check the canonical lowercase encoding of a 128-bit identifier.
 pub fn is_crockford_id(value: &str, prefix: &str) -> bool {
-    value.split_once('_').is_some_and(|(head, suffix)| {
+    value.rsplit_once('_').is_some_and(|(head, suffix)| {
         head == prefix
             && suffix.len() == 26
             && suffix.as_bytes()[0] <= b'7'
@@ -92,7 +98,7 @@ pub fn validate(s: &str, prefix: &'static str) -> Result<(), ParseIdError> {
 /// Define a strongly-typed id newtype: `define_id!(pub struct UserId => "user");`.
 ///
 /// The generated type is a transparent newtype over `String` that:
-///   - `generate()`s a fresh random ID,
+///   - `generate()`s a fresh Craft ID,
 ///   - parses/validates via `FromStr`,
 ///   - `Display`s / `Serialize`s as the bare string,
 ///   - is a sqlx `Type` (TEXT) so it drops straight into `query_as!` column overrides
@@ -115,7 +121,7 @@ macro_rules! define_id {
       /// The id prefix (e.g. `user`).
       pub const PREFIX: &'static str = $prefix;
 
-      /// Generate a fresh random ID.
+      /// Generate a fresh Craft ID.
       pub fn generate() -> Self {
         Self($crate::mint($prefix))
       }
@@ -175,11 +181,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mint_uses_the_full_crockford_range() {
-        let ids: std::collections::HashSet<_> = (0..128).map(|_| mint("usr")).collect();
+    fn mint_encodes_unix_milliseconds_and_independent_randomness() {
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        let ids: std::collections::HashSet<_> = (0..128).map(|_| mint("render_job")).collect();
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+
         assert_eq!(ids.len(), 128);
-        assert!(ids.iter().all(|id| is_crockford_id(id, "usr")));
-        assert!(ids.iter().any(|id| id.as_bytes()[4] > b'0'));
+        for id in ids {
+            assert!(is_crockford_id(&id, "render_job"));
+            let (_, suffix) = id.rsplit_once('_').unwrap();
+            let timestamp = ulid::Ulid::from_string(suffix).unwrap().timestamp_ms();
+            assert!((before..=after).contains(&u128::from(timestamp)));
+        }
     }
 
     #[test]

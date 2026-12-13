@@ -10,9 +10,25 @@ The [hosted release check](deployment.md#run-behind-an-https-ingress) compares a
 
 ## Entity IDs
 
-TokenCraft generates opaque IDs such as `usr_4m7q2h9x5k3d8t6way0vc1sbne` and `req_4m7q2h9x5k3d8t6way0vc1sbne`. The prefix identifies the entity type. The 26-character suffix encodes cryptographically random data in lowercase Crockford Base32. Store and send the exact string returned by the API. Use timestamps for chronology and the supplied cursors for pagination.
+TokenCraft issues [Craft IDs](https://github.com/storytold/craft-conventions/blob/main/craft_id.md) for entity keys and API resource IDs. New IDs such as `user_01jgfjjz3vfvjc7v0b9vhvkzbp` use the ULID binary layout with 48 bits of Unix milliseconds and 80 cryptographically random bits encoded in lowercase Crockford Base32.
 
-Previously issued identifiers remain valid, including `user_` identifiers and the older forms of report IDs, top-up IDs, and export cursors. External identifiers and protocol-specific tokens retain their documented formats.
+Store each ID as a variable-length, case-sensitive string and pass it back verbatim. Use documented timestamps for chronology and the supplied cursors for pagination. Previously issued IDs retain their original text and resolve through the same API routes. Shared identity provider subjects, storage object locators, and credential tokens have their own formats.
+
+### TokenCraft ID prefixes
+
+All newly issued prefixes below use the same lowercase Crockford ULID body, with no cluster code. The [Rust types](https://github.com/storytold/tokencraft/blob/main/crates/core/ids/src/lib.rs) and [PostgreSQL defaults](https://github.com/storytold/tokencraft/blob/main/crates/db/migrations/0205_crockford_entity_ids.sql) map them to individual resources. The [latest default changes](https://github.com/storytold/tokencraft/blob/main/crates/db/migrations/0209_craft_entity_ids.sql) cover users and legacy webhook tables.
+
+| Resources | Prefixes |
+| --- | --- |
+| Accounts and identity | `acct_`, `user_`, `sso_`, `ssodisc_`, `mem_`, `inv_`, `sess_`, `enduser_`, `avatar_`, `uaf_`, `emailchg_`, `emailver_`, `pwreset_`, `legal_` |
+| Keys and delegation | `key_`, `pkey_`, `mkey_`, `mcpgrant_`, `svc_`, `idem_` |
+| Projects, requests, and data | `proj_`, `req_`, `dsp_`, `batch_`, `asset_`, `arc_`, `ans_`, `report_`, `evt_`, `exp_` |
+| Workflows and job execution | `wf_`, `wfa_`, `wfk_`, `wfr_`, `wfu_`, `job_`, `jevt_`, `slice_`, `file_`, `out_`, `ingest_`, `task_` |
+| Billing | `cust_`, `pm_`, `txn_`, `refill_`, `limit_`, `sevt_`, `bevt_`, `invoice_`, `topup_`, `bal_` |
+| Webhooks, mail, and logs | `whs_` (gateway subscription), `whd_` (gateway delivery), `webhook_secret_`, `hook_delivery_`, `iwh_`, `mail_`, `rlog_`, `pcall_`, `uaudit_`, `aaudit_`, `impaudit_` |
+| Rollups and labels | `roll_`, `rolla_`, `rollc_`, `rolll_`, `sum_`, `cl_` |
+
+The legacy local user prefix `usr_` stays reserved and remains valid on existing TokenCraft users. The shared ArtCraft identity mapping still uses its existing UUID encoding. Existing webhook secrets and legacy webhook deliveries keep their historical `whs_` and `whd_` values.
 
 ## Organization access
 
@@ -189,7 +205,7 @@ Every credential issued to the principal shares its guardrail, including workloa
 
 Saved reports require a dashboard session with Usage access. List them at `GET /v1/analytics/reports` in the active account and project. Follow `next_after` with `after` to page. Open a report at `GET /v1/analytics/reports/{id}`. Each report stores configuration and a revision. The underlying observations always come from authorized Usage reads.
 
-To create a report, encode 16 random bytes as 26 lowercase Crockford Base32 characters and prepend `report_`. The first digit is `0` through `7`. Send `PUT /v1/analytics/reports/{id}` with `expected_revision: 0`, a label, a specification, and `visibility: "private"` or `"project"`. The API also accepts the existing 32-digit hexadecimal form. Project sharing requires an unbound client scope, and project readers can copy a shared report. The creator can edit or remove it. Supply the current revision when saving or deleting. Retrying the same write with its original ID and revision recovers the committed result while that revision is current. A stale change returns `409`. Removal clears the saved configuration and reserves the retired ID.
+To create a report, encode a ULID in lowercase Crockford Base32 and prepend `report_`. Send `PUT /v1/analytics/reports/{id}` with `expected_revision: 0`, a label, a specification, and `visibility: "private"` or `"project"`. The API also accepts the existing 32-digit hexadecimal form. Project sharing requires an unbound client scope, and project readers can copy a shared report. The creator can edit or remove it. Supply the current revision when saving or deleting. Retrying the same write with its original ID and revision recovers the committed result while that revision is current. A stale change returns `409`. Removal clears the saved configuration and reserves the retired ID.
 
 Apply migration `0165` and reapply runtime database grants before deploying the API for saved reports. [Schema rollout procedure](deployment.md#roll-out-compatible-database-changes)
 

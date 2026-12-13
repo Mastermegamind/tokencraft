@@ -71,6 +71,8 @@ Migration 0199 requires a coordinated cutover so all processes use the same stor
 
 Migration 0203 requires a coordinated cutover because earlier API builds do not enforce credential network restrictions. Apply the migration and refresh runtime grants after draining the old fleet. Verify each API replica's source detection before administrators enable a network allowlist. Existing organizations start with the network policy disabled. [Organization key network policy](api-schema.md#restrict-api-credentials-by-network)
 
+Migration 0209 updates the PostgreSQL entity ID generator to issue timestamped Craft IDs. It replaces the generator in place and changes three column defaults. It can overlap schema-205 or newer gateways when every intervening migration supports the deployed build. Existing rows, foreign keys, and stored object paths keep their original values. Apply with the migration owner's CLI, refresh runtime grants, and deploy the matching gateway and console to complete the switch for application-issued IDs.
+
 ### Check the database before rollout
 
 Run `admin-cli schema-status` from the target build using the gateway runtime role and the deployment's verified database connection. It reads the migration ledger and reports the binary schema, the database schema when present, and any pending versions. It exits successfully for compatible states. Recheck after applying migrations and runtime grants.
